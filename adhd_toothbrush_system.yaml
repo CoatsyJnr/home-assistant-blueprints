@@ -20,7 +20,7 @@ blueprint:
       name: Which toothbrush are we tracking?
       description: >
         Select the sensor that tracks what your brush is doing right now. 
-        For Home Assistant's built-in Oral-B integration, select the sensor explicitly named "State". For Oral-B Live, install and configure the integration, disable the built-in Oral-B config entry for the same brush, and select the main toothbrush sensor whose value changes between "idle" and "running"; it may be displayed under the brush's name rather than as "State". Do not select its Time, Last session, or charger sensors. For Philips Sonicare, choose "Handle State", "Activity", "Brushing State", or the "Brushing" binary sensor. For Laifen, choose "Status"; its Timer is numeric and its binary sensors do not represent brushing activity.
+        For Home Assistant's built-in Oral-B integration, select the sensor named "Toothbrush state". For Oral-B Live, install and configure the integration, disable the built-in Oral-B config entry for the same brush, and select the main toothbrush sensor whose value changes between "idle" and "running"; it may be displayed under the brush's name rather than as "Toothbrush state". Do not select its Time, Last session, or charger sensors. For Philips Sonicare, choose "Handle State", "Activity", "Brushing State", or the "Brushing" binary sensor. For Laifen, choose "Status"; its Timer is numeric and its binary sensors do not represent brushing activity.
       selector:
         entity:
           multiple: false
@@ -171,6 +171,21 @@ blueprint:
               max: 5.0
               step: 1.0
               mode: box
+        brushing_time_entity:
+          name: Brushing time sensor (optional)
+          description: Only needed if your brush pauses mid-session. Pick the brushing time sensor for your toothbrush (Sonicare "Brushing Time", Oral-B "Time", Oral-B Live "Time" or Laifen "Timer"). Leave empty to use the setting above.
+          selector:
+            entity:
+              multiple: false
+              filter:
+                - integration: philips_sonicare_ble
+                  domain: sensor
+                - integration: oralb
+                  domain: sensor
+                - integration: oralb_live
+                  domain: sensor
+                - integration: laifen_ble
+                  domain: sensor
         use_custom_morning_start:
           name: Override Morning Check Time
           description: "⚠️ ADVANCED: The system naturally starts tracking morning brushing at 4:00 AM. Only check this box if you have a highly unusual schedule (e.g., shift work) and need to alter the core logic."
@@ -206,6 +221,10 @@ variables:
   use_custom_pm_start: !input use_custom_evening_start
   custom_pm_start: !input custom_evening_start_time
 
+trigger_variables:
+  time_entity: !input brushing_time_entity
+  min_minutes: !input brushing_duration
+
 mode: parallel
 max: 10
 
@@ -222,6 +241,15 @@ trigger:
       - 'On'        # Legacy/display-value compatibility
     for:
       minutes: !input brushing_duration
+    id: 'toothbrush_used'
+  - platform: template
+    value_template: >
+      {% if time_entity %}
+        {% set value = states(time_entity) %}
+        {{ is_number(value) and (value | float(0)) >= ((min_minutes | float(0)) * 60) }}
+      {% else %}
+        false
+      {% endif %}
     id: 'toothbrush_used'
   - platform: time
     at: !input morning_reminder_time
@@ -344,6 +372,8 @@ action:
                     - platform: state
                       entity_id: !input brushed_helper
                       to: 'on'
+                  timeout: "{{ snooze_seconds }}"
+                  continue_on_timeout: true
                 - choose:
                     - conditions:
                         - condition: template
@@ -424,6 +454,8 @@ action:
                     - platform: state
                       entity_id: !input brushed_helper
                       to: 'on'
+                  timeout: "{{ snooze_seconds }}"
+                  continue_on_timeout: true
                 - choose:
                     - conditions:
                         - condition: template
