@@ -8,8 +8,6 @@ blueprint:
     **Compatibility Note:** This blueprint requires toothbrushes that report their live active state to Home Assistant (Oral-B, Oral-B Live, Philips Sonicare, Laifen). Due to how Oclean toothbrushes communicate with Home Assistant (batch-syncing historical data via polling rather than live broadcasting), they are not compatible with this real-time tracker.
     
     **Prerequisite:** Create a 'Toggle' helper (Settings > Devices & Services > Helpers) named something obvious like "Toothbrush Tracker". This acts as the brain to remember if you have successfully brushed today.
-
-    **Already installed?** Update the blueprint in place and keep your existing automation and helper. Reminder times now set the tracking windows; old check-time overrides no longer apply. See the [upgrade guide](https://github.com/CoatsyJnr/home-assistant-blueprints#upgrade-an-existing-installation).
   domain: automation
   source_url: https://github.com/CoatsyJnr/home-assistant-blueprints/blob/main/adhd_toothbrush_system.yaml
   author: CoatsyJnr
