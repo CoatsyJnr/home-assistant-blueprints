@@ -34,6 +34,8 @@ Standard time-based reminders are easily dismissed, and if they fire at the exac
 
 ### ⚙️ Prerequisites
 
+This blueprint requires Home Assistant **2024.10.0 or later**. If you're upgrading from an older version, update Home Assistant before re-importing the blueprint.
+
 1.  **A Home Assistant 'Toggle' Helper:** You will need an `input_boolean` helper (e.g., "Toothbrush Tracker") to act as the system's memory for the day.
 2.  **The Home Assistant Mobile App:** Installed on your target notification device.
 3.  **A Compatible Smart Toothbrush:** This blueprint requires a toothbrush that broadcasts its live active state over Bluetooth. 

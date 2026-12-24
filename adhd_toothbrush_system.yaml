@@ -12,7 +12,7 @@ blueprint:
   source_url: https://github.com/CoatsyJnr/home-assistant-blueprints/blob/main/adhd_toothbrush_system.yaml
   author: CoatsyJnr
   homeassistant:
-    min_version: 2024.8.0
+    min_version: 2024.10.0
 
   input:
     # --- PRIMARY SETUP ---
@@ -82,7 +82,7 @@ blueprint:
 
     # --- RANDOMIZER SECTION (VISIBLE) ---
     randomizer_settings:
-      name: 🎲 ADHD Randomizer Delay
+      name: ADHD Randomizer Delay
       description: >
         Adding unpredictability to alerts helps break notification blindness. The reminder will fire randomly between 0 minutes and your chosen maximum delay. (A 15-minute window is recommended to remain unpredictable without losing the context of the task).
       icon: mdi:dice-multiple
@@ -107,7 +107,7 @@ blueprint:
 
     # --- ADVANCED CONFIGURATION (COLLAPSED) ---
     advanced_settings:
-      name: ⚙️ Advanced Settings
+      name: Advanced Settings
       description: Optional customizations.
       icon: mdi:cogs
       collapsed: true
@@ -188,7 +188,11 @@ blueprint:
                 - integration: laifen_ble
                   domain: sensor
 
-trigger_variables: &blueprint_variables
+trigger_variables:
+  time_entity: !input brushing_time_entity
+  min_minutes: !input brushing_duration
+
+variables:
   morning_enabled: !input enable_morning
   evening_enabled: !input enable_evening
   morning_time: !input morning_reminder_time
@@ -208,16 +212,12 @@ trigger_variables: &blueprint_variables
   evening_reset: "{{ ((morning_reset if two_reminders else evening_seconds) + 43200) % 86400 }}"
   randomizer_enabled: !input enable_randomizer
   max_delay: !input random_delay_window
-  time_entity: !input brushing_time_entity
-  min_minutes: !input brushing_duration
-
-variables: *blueprint_variables
 
 mode: parallel
 max: 10
 
-trigger:
-  - platform: state
+triggers:
+  - trigger: state
     entity_id: !input toothbrush_entity
     to:
       - 'running'   # Home Assistant Oral-B and Oral-B Live
@@ -232,7 +232,7 @@ trigger:
     id: 'toothbrush_used'
   # Pause-tolerant path: accumulated brushing time in seconds. The 5 s margin
   # covers brushes whose last reading before the session ends is 119, not 120.
-  - platform: template
+  - trigger: template
     value_template: >
       {% if time_entity %}
         {% set value = states(time_entity) %}
@@ -241,22 +241,17 @@ trigger:
         false
       {% endif %}
     id: 'toothbrush_used'
-  - platform: time
+  - trigger: time
     at: !input morning_reminder_time
     id: 'morning_alarm'
-  - platform: time
+  - trigger: time
     at: !input evening_reminder_time
     id: 'evening_alarm'
-  # now() refreshes once per minute; the reset action handles the seconds within it.
-  - platform: template
-    value_template: >
-      {% set local = now() %}
-      {% set minute = local.hour * 60 + local.minute %}
-      {{ (morning_active and minute == morning_reset // 60)
-         or (evening_enabled and minute == evening_reset // 60) }}
+  - trigger: time_pattern
+    minutes: "/1"
     id: 'reset'
 
-action:
+actions:
   - choose:
       # 1. Toothbrush Tracking Instance
       - conditions:
@@ -320,10 +315,13 @@ action:
                 {% else %}
                   {% set end = morning_reset if morning_alarm else evening_reset %}
                 {% endif %}
-                {% set midnight = trigger.now.replace(hour=0, minute=0, second=0, microsecond=0) %}
-                {% set boundary = midnight + timedelta(seconds=end) %}
-                {{ as_timestamp(boundary if as_timestamp(boundary) > as_timestamp(trigger.now)
-                                else boundary + timedelta(days=1)) }}
+                {% set local = now() %}
+                {% set midnight = local.replace(hour=0, minute=0, second=0, microsecond=0) %}
+                {% set alarm = morning_seconds if morning_alarm else evening_seconds %}
+                {# Use the alarm date so a late run cannot roll an expired window forward. #}
+                {% set alarm_day = -1 if local < midnight + timedelta(seconds=alarm) else 0 %}
+                {% set end_day = alarm_day + (1 if end < alarm else 0) %}
+                {{ as_timestamp(midnight + timedelta(days=end_day, seconds=end)) }}
           - if:
               - condition: template
                 value_template: "{{ randomizer_enabled }}"
@@ -363,15 +361,15 @@ action:
                   entity_id: !input brushed_helper
                   state: 'off'
                 - wait_for_trigger:
-                    - platform: event
+                    - trigger: event
                       event_type: mobile_app_notification_action
                       event_data:
                         action: "{{ snooze_action }}"
-                    - platform: event
+                    - trigger: event
                       event_type: mobile_app_notification_action
                       event_data:
                         action: "{{ marked_action }}"
-                    - platform: state
+                    - trigger: state
                       entity_id: !input brushed_helper
                       to: 'on'
                   timeout:
@@ -400,13 +398,18 @@ action:
       - conditions:
           - condition: trigger
             id: 'reset'
+          - condition: template
+            value_template: >
+              {% set minute = trigger.now.hour * 60 + trigger.now.minute %}
+              {{ (morning_active and minute == morning_reset // 60)
+                 or (evening_enabled and minute == evening_reset // 60) }}
         sequence:
           - variables:
               reset_at: >
-                {% set local = now() %}
-                {% set minute = local.hour * 60 + local.minute %}
+                {% set tick = trigger.now %}
+                {% set minute = tick.hour * 60 + tick.minute %}
                 {% set reset = morning_reset if morning_active and minute == morning_reset // 60 else evening_reset %}
-                {{ as_timestamp(local.replace(hour=0, minute=0, second=0, microsecond=0)
+                {{ as_timestamp(tick.replace(hour=0, minute=0, second=0, microsecond=0)
                                 + timedelta(seconds=reset)) }}
           - delay:
               seconds: "{{ [reset_at - as_timestamp(now()), 0] | max }}"
