@@ -23,8 +23,24 @@ Standard time-based reminders are easily dismissed, and if they fire at the exac
 ### ✨ Key Features
 *   🎲 **Randomized Delays:** The initial reminder doesn't fire exactly on the hour. It delays by a random window to break predictability.
 *   ⏳ **Randomized Snoozing:** Hitting "Snooze" waits a random duration (e.g., between 4.5 and 5.5 minutes) rather than a fixed 5 minutes.
-*   🔁 **Persistent Loops:** The notification will keep coming back until the helper toggle is turned on.
-*   🧹 **Auto-Clearing:** As soon as the smart toothbrush reports a "running" state for the required duration, it instantly wipes active alerts from your phone.
+*   🔁 **Persistent Loops:** Snoozed notifications return until you brush, tap **Already Brushed**, or the tracking window ends.
+*   🧹 **Auto-Clearing:** A qualifying brushing session clears the alert. The blueprint also clears it when the tracking window ends.
+
+### When brushing counts
+
+* **Both reminders on:** Tracking switches halfway between the two reminder times, including across midnight. With 09:00 and 21:00 reminders, morning runs from 03:00 up to 15:00, and evening from 15:00 up to 03:00. Brushing at 00:30 counts for the evening.
+* **One reminder on:** Tracking starts six hours before the reminder and ends twelve hours after it. For a 21:00 reminder, brushing counts from 15:00 up to 09:00. A 09:30 brush won't cancel that evening's reminder.
+* **Both reminders at the same time:** You get one reminder with the evening message and the single-reminder window.
+
+### Upgrade an existing installation
+
+1. **Back up first.** Save a copy of the installed blueprint YAML and your existing automation's YAML, especially if you used **Override Morning Check Time** or **Override Evening Check Time**.
+2. **Update in place.** In **Settings > Automations & scenes > Blueprints**, open the menu for the installed blueprint and select **Re-import blueprint**. For a manually installed or locally edited copy, [update the YAML at its existing path](https://www.home-assistant.io/docs/automation/using_blueprints/#updating-an-imported-blueprint-in-yaml) and reload automations. Merge any local edits you want to keep. Don't create a second automation.
+3. **Check the new schedule.** Your existing automation keeps its toothbrush sensors, toggle helper, notification device, and reminder times. Saved check-time overrides are ignored; you don't need to remove them from YAML. Review [when brushing counts](#when-brushing-counts) and adjust the reminder times if the new windows don't fit your routine. Dismiss any old reminder still on your phone; its buttons won't control a new reminder.
+
+**To roll back**, restore the previous blueprint at the same path and reload automations. If you also changed your automation settings, restore the saved configuration using the automation's **Edit in YAML** menu.
+
+If you previously used **Take control**, your automation is no longer linked to the blueprint and won't update on re-import. Keep it as-is, or disable it before enabling a new blueprint-based automation to avoid duplicate reminders.
 
 ### ⚙️ Prerequisites
 

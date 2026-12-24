@@ -8,6 +8,8 @@ blueprint:
     **Compatibility Note:** This blueprint requires toothbrushes that report their live active state to Home Assistant (Oral-B, Oral-B Live, Philips Sonicare, Laifen). Due to how Oclean toothbrushes communicate with Home Assistant (batch-syncing historical data via polling rather than live broadcasting), they are not compatible with this real-time tracker.
     
     **Prerequisite:** Create a 'Toggle' helper (Settings > Devices & Services > Helpers) named something obvious like "Toothbrush Tracker". This acts as the brain to remember if you have successfully brushed today.
+
+    **Already installed?** Update the blueprint in place and keep your existing automation and helper. Reminder times now set the tracking windows; old check-time overrides no longer apply. See the [upgrade guide](https://github.com/CoatsyJnr/home-assistant-blueprints#upgrade-an-existing-installation).
   domain: automation
   source_url: https://github.com/CoatsyJnr/home-assistant-blueprints/blob/main/adhd_toothbrush_system.yaml
   author: CoatsyJnr
@@ -108,7 +110,7 @@ blueprint:
     # --- ADVANCED CONFIGURATION (COLLAPSED) ---
     advanced_settings:
       name: ⚙️ Advanced Settings
-      description: Optional customizations. Proceed with caution when altering check times.
+      description: Optional customizations.
       icon: mdi:cogs
       collapsed: true
       input:
@@ -187,44 +189,31 @@ blueprint:
                   domain: sensor
                 - integration: laifen_ble
                   domain: sensor
-        use_custom_morning_start:
-          name: Override Morning Check Time
-          description: "⚠️ ADVANCED: The system naturally starts tracking morning brushing at 4:00 AM. Only check this box if you have a highly unusual schedule (e.g., shift work) and need to alter the core logic."
-          default: false
-          selector:
-            boolean: {}
-        custom_morning_start_time:
-          name: Custom Morning Check Start Time
-          description: Takes effect only if the override box above is checked.
-          default: '04:00:00'
-          selector:
-            time: {}
-        use_custom_evening_start:
-          name: Override Evening Check Time
-          description: "⚠️ ADVANCED: The system naturally starts tracking evening brushing at 4:00 PM (16:00). Only check this box to alter the core logic."
-          default: false
-          selector:
-            boolean: {}
-        custom_evening_start_time:
-          name: Custom Evening Check Start Time
-          description: Takes effect only if the override box above is checked.
-          default: '16:00:00'
-          selector:
-            time: {}
 
-variables:
+trigger_variables: &blueprint_variables
   morning_enabled: !input enable_morning
   evening_enabled: !input enable_evening
+  morning_time: !input morning_reminder_time
+  evening_time: !input evening_reminder_time
+  morning_seconds: >
+    {% set parts = morning_time.split(':') %}
+    {{ parts[0] | int * 3600 + parts[1] | int * 60 + (parts[2] | int if parts | length == 3 else 0) }}
+  evening_seconds: >
+    {% set parts = evening_time.split(':') %}
+    {{ parts[0] | int * 3600 + parts[1] | int * 60 + (parts[2] | int if parts | length == 3 else 0) }}
+  morning_active: "{{ morning_enabled and (not evening_enabled or morning_seconds != evening_seconds) }}"
+  two_reminders: "{{ morning_active and evening_enabled }}"
+  # In the two-reminder schedule, each reset starts that routine's window.
+  morning_reset: >
+    {% set offset = ((morning_seconds - evening_seconds) % 86400) / 2 if two_reminders else 43200 %}
+    {{ ((evening_seconds if two_reminders else morning_seconds) + offset) % 86400 }}
+  evening_reset: "{{ ((morning_reset if two_reminders else evening_seconds) + 43200) % 86400 }}"
   randomizer_enabled: !input enable_randomizer
   max_delay: !input random_delay_window
-  use_custom_am_start: !input use_custom_morning_start
-  custom_am_start: !input custom_morning_start_time
-  use_custom_pm_start: !input use_custom_evening_start
-  custom_pm_start: !input custom_evening_start_time
-
-trigger_variables:
   time_entity: !input brushing_time_entity
   min_minutes: !input brushing_duration
+
+variables: *blueprint_variables
 
 mode: parallel
 max: 10
@@ -260,12 +249,14 @@ trigger:
   - platform: time
     at: !input evening_reminder_time
     id: 'evening_alarm'
-  - platform: time
-    at: '00:00:00'
-    id: 'reset_morning'
-  - platform: time
-    at: '12:00:00'
-    id: 'reset_evening'
+  # now() refreshes once per minute; the reset action handles the seconds within it.
+  - platform: template
+    value_template: >
+      {% set local = now() %}
+      {% set minute = local.hour * 60 + local.minute %}
+      {{ (morning_active and minute == morning_reset // 60)
+         or (evening_enabled and minute == evening_reset // 60) }}
+    id: 'reset'
 
 action:
   - choose:
@@ -284,35 +275,17 @@ action:
                      and is_number(trigger.to_state.state)
                      and (trigger.to_state.state | float(0))
                          - (trigger.from_state.state | float(0)) <= 30) }}
+          - condition: template
+            value_template: >
+              {% set local = now() %}
+              {% set seconds = local.hour * 3600 + local.minute * 60 + local.second + local.microsecond / 1000000 %}
+              {% set reset = evening_reset if evening_enabled else morning_reset %}
+              {{ two_reminders
+                 or ((morning_active or evening_enabled) and 0 < (reset - seconds) % 86400 <= 64800) }}
         sequence:
-          - choose:
-              # Morning Match
-              - conditions:
-                  - condition: template
-                    value_template: "{{ morning_enabled }}"
-                  - condition: template
-                    value_template: >
-                      {% set current_time = now().strftime('%H:%M:%S') %}
-                      {% set start_time = custom_am_start if use_custom_am_start else '04:00:00' %}
-                      {{ current_time >= start_time and current_time < '12:00:00' }}
-                sequence:
-                  - action: input_boolean.turn_on
-                    target:
-                      entity_id: !input brushed_helper
-              # Evening Match
-              - conditions:
-                  - condition: template
-                    value_template: "{{ evening_enabled }}"
-                  - condition: template
-                    value_template: >
-                      {% set current_time = now().strftime('%H:%M:%S') %}
-                      {% set start_time = custom_pm_start if use_custom_pm_start else '16:00:00' %}
-                      {{ current_time >= start_time and current_time <= '23:59:59' }}
-                sequence:
-                  - action: input_boolean.turn_on
-                    target:
-                      entity_id: !input brushed_helper
-
+          - action: input_boolean.turn_on
+            target:
+              entity_id: !input brushed_helper
           # Force an immediate remote clear command to purge any offline queued notifications
           - domain: mobile_app
             type: notify
@@ -321,45 +294,59 @@ action:
             data:
               tag: !input notification_tag
 
-      # 2. Morning Notification Engine Instance
+      # 2. Reminder loop for the current tracking window
       - conditions:
           - condition: trigger
-            id: 'morning_alarm'
+            id:
+              - 'morning_alarm'
+              - 'evening_alarm'
           - condition: template
-            value_template: "{{ morning_enabled }}"
+            value_template: >
+              {{ (trigger.id == 'morning_alarm' and morning_active)
+                 or (trigger.id == 'evening_alarm' and evening_enabled) }}
           - condition: state
             entity_id: !input brushed_helper
             state: 'off'
         sequence:
+          - variables:
+              morning_alarm: "{{ trigger.id == 'morning_alarm' }}"
+              morning_message: !input morning_message
+              evening_message: !input evening_message
+              random_snooze: !input enable_random_snooze
+              fixed_snooze: !input fixed_snooze_duration
+              snooze_action: "{{ 'toothbrush_snooze_' ~ context.id }}"
+              marked_action: "{{ 'toothbrush_marked_' ~ context.id }}"
+              expires_at: >
+                {% if two_reminders %}
+                  {% set end = evening_reset if morning_alarm else morning_reset %}
+                {% else %}
+                  {% set end = morning_reset if morning_alarm else evening_reset %}
+                {% endif %}
+                {% set midnight = trigger.now.replace(hour=0, minute=0, second=0, microsecond=0) %}
+                {% set boundary = midnight + timedelta(seconds=end) %}
+                {{ as_timestamp(boundary if as_timestamp(boundary) > as_timestamp(trigger.now)
+                                else boundary + timedelta(days=1)) }}
           - if:
               - condition: template
                 value_template: "{{ randomizer_enabled }}"
             then:
               - delay:
-                  minutes: "{{ range(0, max_delay | int + 1) | random }}"
-          - condition: state
-            entity_id: !input brushed_helper
-            state: 'off'
+                  seconds: >
+                    {{ [([expires_at - as_timestamp(now()), 0] | max),
+                        (range(0, max_delay | int + 1) | random) * 60] | min }}
           - repeat:
               while:
+                - condition: template
+                  value_template: "{{ as_timestamp(now()) < expires_at }}"
                 - condition: state
                   entity_id: !input brushed_helper
                   state: 'off'
               sequence:
-                - variables:
-                    random_snooze: !input enable_random_snooze
-                    fixed_snooze: !input fixed_snooze_duration
-                    snooze_seconds: >
-                      {% if random_snooze %}
-                        {{ range(270, 331) | random }}
-                      {% else %}
-                        {{ fixed_snooze | int * 60 }}
-                      {% endif %}
                 - domain: mobile_app
                   type: notify
                   device_id: !input notification_device
                   title: !input notification_title
-                  message: !input morning_message
+                  message: "{{ morning_message if morning_alarm else evening_message }}"
                   data:
                     channel: !input notification_channel
                     importance: high
@@ -370,134 +357,67 @@ action:
                     push:
                       thread-id: !input notification_group
                     actions:
-                      - action: "toothbrush_snooze"
+                      - action: "{{ snooze_action }}"
                         title: "Snooze ⏳"
-                      - action: "toothbrush_marked"
+                      - action: "{{ marked_action }}"
                         title: "Already Brushed ✅"
-                - wait_for_trigger:
-                    - platform: event
-                      event_type: mobile_app_notification_action
-                      event_data:
-                        action: "toothbrush_snooze"
-                    - platform: event
-                      event_type: mobile_app_notification_action
-                      event_data:
-                        action: "toothbrush_marked"
-                    - platform: state
-                      entity_id: !input brushed_helper
-                      to: 'on'
-                - choose:
-                    - conditions:
-                        - condition: template
-                          value_template: "{{ wait.trigger is defined and wait.trigger != none and wait.trigger.platform == 'event' and wait.trigger.event.data.action == 'toothbrush_marked' }}"
-                      sequence:
-                        - action: input_boolean.turn_on
-                          target:
-                            entity_id: !input brushed_helper
-                    - conditions:
-                        - condition: template
-                          value_template: "{{ wait.trigger is defined and wait.trigger != none and wait.trigger.platform == 'event' and wait.trigger.event.data.action == 'toothbrush_snooze' }}"
-                      sequence:
-                        - delay:
-                            seconds: "{{ snooze_seconds }}"
-
-      # 3. Evening Notification Engine Instance
-      - conditions:
-          - condition: trigger
-            id: 'evening_alarm'
-          - condition: template
-            value_template: "{{ evening_enabled }}"
-          - condition: state
-            entity_id: !input brushed_helper
-            state: 'off'
-        sequence:
-          - if:
-              - condition: template
-                value_template: "{{ randomizer_enabled }}"
-            then:
-              - delay:
-                  minutes: "{{ range(0, max_delay | int + 1) | random }}"
-          - condition: state
-            entity_id: !input brushed_helper
-            state: 'off'
-          - repeat:
-              while:
                 - condition: state
                   entity_id: !input brushed_helper
                   state: 'off'
-              sequence:
-                - variables:
-                    random_snooze: !input enable_random_snooze
-                    fixed_snooze: !input fixed_snooze_duration
-                    snooze_seconds: >
-                      {% if random_snooze %}
-                        {{ range(270, 331) | random }}
-                      {% else %}
-                        {{ fixed_snooze | int * 60 }}
-                      {% endif %}
-                - domain: mobile_app
-                  type: notify
-                  device_id: !input notification_device
-                  title: !input notification_title
-                  message: !input evening_message
-                  data:
-                    channel: !input notification_channel
-                    importance: high
-                    group: !input notification_group
-                    tag: !input notification_tag
-                    ttl: 7200
-                    priority: high
-                    push:
-                      thread-id: !input notification_group
-                    actions:
-                      - action: "toothbrush_snooze"
-                        title: "Snooze ⏳"
-                      - action: "toothbrush_marked"
-                        title: "Already Brushed ✅"
                 - wait_for_trigger:
                     - platform: event
                       event_type: mobile_app_notification_action
                       event_data:
-                        action: "toothbrush_snooze"
+                        action: "{{ snooze_action }}"
                     - platform: event
                       event_type: mobile_app_notification_action
                       event_data:
-                        action: "toothbrush_marked"
+                        action: "{{ marked_action }}"
                     - platform: state
                       entity_id: !input brushed_helper
                       to: 'on'
+                  timeout:
+                    seconds: "{{ [expires_at - as_timestamp(now()), 0] | max }}"
+                  continue_on_timeout: false
+                - condition: template
+                  value_template: "{{ as_timestamp(now()) < expires_at }}"
                 - choose:
                     - conditions:
                         - condition: template
-                          value_template: "{{ wait.trigger is defined and wait.trigger != none and wait.trigger.platform == 'event' and wait.trigger.event.data.action == 'toothbrush_marked' }}"
+                          value_template: "{{ wait.trigger.platform == 'event' and wait.trigger.event.data.action == marked_action }}"
                       sequence:
                         - action: input_boolean.turn_on
                           target:
                             entity_id: !input brushed_helper
                     - conditions:
                         - condition: template
-                          value_template: "{{ wait.trigger is defined and wait.trigger != none and wait.trigger.platform == 'event' and wait.trigger.event.data.action == 'toothbrush_snooze' }}"
+                          value_template: "{{ wait.trigger.platform == 'event' and wait.trigger.event.data.action == snooze_action }}"
                       sequence:
+                        - variables:
+                            snooze_seconds: "{{ range(270, 331) | random if random_snooze else fixed_snooze | int * 60 }}"
                         - delay:
-                            seconds: "{{ snooze_seconds }}"
+                            seconds: "{{ [snooze_seconds, [expires_at - as_timestamp(now()), 0] | max] | min }}"
 
-      # 4. Resets
+      # 3. Reset the helper and clear the expired notification.
       - conditions:
           - condition: trigger
-            id: 'reset_morning'
-          - condition: template
-            value_template: "{{ morning_enabled }}"
+            id: 'reset'
         sequence:
+          - variables:
+              reset_at: >
+                {% set local = now() %}
+                {% set minute = local.hour * 60 + local.minute %}
+                {% set reset = morning_reset if morning_active and minute == morning_reset // 60 else evening_reset %}
+                {{ as_timestamp(local.replace(hour=0, minute=0, second=0, microsecond=0)
+                                + timedelta(seconds=reset)) }}
+          - delay:
+              seconds: "{{ [reset_at - as_timestamp(now()), 0] | max }}"
           - action: input_boolean.turn_off
             target:
               entity_id: !input brushed_helper
-
-      - conditions:
-          - condition: trigger
-            id: 'reset_evening'
-          - condition: template
-            value_template: "{{ evening_enabled }}"
-        sequence:
-          - action: input_boolean.turn_off
-            target:
-              entity_id: !input brushed_helper
+          - domain: mobile_app
+            type: notify
+            device_id: !input notification_device
+            message: "clear_notification"
+            data:
+              tag: !input notification_tag
